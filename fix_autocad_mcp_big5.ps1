@@ -1,13 +1,14 @@
-# ============================================================
+﻿# ============================================================
 # fix_autocad_mcp_big5.ps1
 # 修正 autocad-mcp 繁體中文 Big5 編碼亂碼問題
 #
-# 使用方式：
-#   .\fix_autocad_mcp_big5.ps1 -RepoPath "E:\02CODE\autocad-mcp"
+# 使用方式 (在 autocad-mcp 資料夾開 PowerShell)：
+#   powershell -ExecutionPolicy Bypass -File .\fix_autocad_mcp_big5.ps1 -RepoPath "$PWD"
 #
 # 修正內容：
-#   1. file_ipc.py - 加入 _redecode_cjk() 函式，解析 Big5 字元
-#   2. client.py   - json.dumps 加入 ensure_ascii=False，保留中文字元
+#   1. file_ipc.py - 備援編碼 cp1252 改為 cp950
+#   2. file_ipc.py - 加入 _redecode_cjk() 函式，解析以 \u00xx 傳回的 Big5 位元組
+#   3. client.py   - json.dumps 加入 ensure_ascii=False，保留中文字元
 # ============================================================
 
 param(
@@ -41,19 +42,24 @@ if (-not (Test-Path $clientPy)) {
 }
 
 # ============================================================
-# 修正 1：file_ipc.py — 加入 _redecode_cjk 函式與呼叫
+# 修正 file_ipc.py — 備援編碼與 _redecode_cjk
 # ============================================================
 
 $ipcContent = Get-Content $fileIpc -Raw -Encoding UTF8
+$ipcOriginal = $ipcContent
 
-if ($ipcContent -match "_redecode_cjk") {
-    Write-Host "⏭️  file_ipc.py 已包含 _redecode_cjk，略過" -ForegroundColor Cyan
+# 備援編碼 cp1252 -> cp950 (繁體中文)
+$ipcContent = $ipcContent.Replace('read_text(encoding="cp1252")', 'read_text(encoding="cp950")')
+
+if ($ipcContent -match "def _redecode_cjk") {
+    # 舊版腳本寫入的說明文字含 \u00xx，會讓 Python 語法錯誤，改為 raw 字串
+    $ipcContent = $ipcContent -replace '(def _redecode_cjk\(obj, encoding: str = )"big5"(\):\s*)"""', '$1"cp950"$2r"""'
 } else {
     $redecodeFunc = @'
 
 
-def _redecode_cjk(obj, encoding: str = "big5"):
-    """Recursively fix strings mis-encoded as Latin-1 code-points.
+def _redecode_cjk(obj, encoding: str = "cp950"):
+    r"""Recursively fix strings mis-encoded as Latin-1 code-points.
 
     AutoCAD LISP serialises Chinese characters (Big5 bytes) as individual
     \u00xx JSON escapes. After json.loads() each byte becomes a U+00xx
@@ -77,23 +83,46 @@ def _redecode_cjk(obj, encoding: str = "big5"):
 '@
 
     $ipcContent = $ipcContent -replace "(log = structlog\.get_logger\(\))", ('$1' + $redecodeFunc)
-    $ipcContent = $ipcContent -replace "(data = json\.loads\(text\))", ('$1' + "`r`n                        data = _redecode_cjk(data)")
-    [System.IO.File]::WriteAllText($fileIpc, $ipcContent, [System.Text.Encoding]::UTF8)
-    Write-Host "✅ file_ipc.py — _redecode_cjk 函式已加入" -ForegroundColor Green
+    $ipcContent = $ipcContent -replace "(data = json\.loads\(text\))", ('$1' + "`n                        data = _redecode_cjk(data)")
 }
 
 # ============================================================
-# 修正 2：client.py — ensure_ascii=False
+# 修正 client.py — ensure_ascii=False
 # ============================================================
 
 $clientContent = Get-Content $clientPy -Raw -Encoding UTF8
+$clientOriginal = $clientContent
 
-if ($clientContent -match "ensure_ascii=False") {
-    Write-Host "⏭️  client.py 已包含 ensure_ascii=False，略過" -ForegroundColor Cyan
+$clientContent = $clientContent.Replace(
+    'json.dumps(data, default=str, separators=(",", ":"))',
+    'json.dumps(data, default=str, separators=(",", ":"), ensure_ascii=False)')
+
+# ============================================================
+# 確認每一項都改得到，才寫入檔案
+# ============================================================
+
+$missing = @()
+if ($ipcContent -notmatch 'read_text\(encoding="cp950"\)') { $missing += "file_ipc.py 的備援編碼" }
+if ($ipcContent -notmatch 'def _redecode_cjk') { $missing += "file_ipc.py 的 _redecode_cjk 函式" }
+if ($ipcContent -notmatch 'data = _redecode_cjk\(data\)') { $missing += "file_ipc.py 的 _redecode_cjk 呼叫" }
+if ($clientContent -notmatch 'ensure_ascii=False') { $missing += "client.py 的 ensure_ascii=False" }
+
+if ($missing.Count -gt 0) {
+    Write-Host "❌ autocad-mcp 版本與本腳本不符，沒有修改任何檔案。找不到可修改的位置：" -ForegroundColor Red
+    $missing | ForEach-Object { Write-Host "   - $_" -ForegroundColor Yellow }
+    exit 1
+}
+
+if ($ipcContent -ceq $ipcOriginal) {
+    Write-Host "⏭️  file_ipc.py 已修正過，略過" -ForegroundColor Cyan
 } else {
-    $clientContent = $clientContent -replace `
-        'json\.dumps\(data, default=str, separators=\(",", ":"\)\)', `
-        'json.dumps(data, default=str, separators=(",", ":"), ensure_ascii=False)'
+    [System.IO.File]::WriteAllText($fileIpc, $ipcContent, [System.Text.Encoding]::UTF8)
+    Write-Host "✅ file_ipc.py — 備援編碼 cp950 與 _redecode_cjk 已套用" -ForegroundColor Green
+}
+
+if ($clientContent -ceq $clientOriginal) {
+    Write-Host "⏭️  client.py 已修正過，略過" -ForegroundColor Cyan
+} else {
     [System.IO.File]::WriteAllText($clientPy, $clientContent, [System.Text.Encoding]::UTF8)
     Write-Host "✅ client.py — ensure_ascii=False 已加入" -ForegroundColor Green
 }
