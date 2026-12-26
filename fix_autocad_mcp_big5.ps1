@@ -6,7 +6,7 @@
 #   powershell -ExecutionPolicy Bypass -File .\fix_autocad_mcp_big5.ps1 -RepoPath "$PWD"
 #
 # 修正內容：
-#   1. file_ipc.py - 備援編碼 cp1252 改為 cp950
+#   1. file_ipc.py - 備援編碼 cp1252 或 big5 改為 cp950
 #   2. file_ipc.py - 加入 _redecode_cjk() 函式，解析以 \u00xx 傳回的 Big5 位元組
 #   3. client.py   - json.dumps 加入 ensure_ascii=False，保留中文字元
 # ============================================================
@@ -48,8 +48,9 @@ if (-not (Test-Path $clientPy)) {
 $ipcContent = Get-Content $fileIpc -Raw -Encoding UTF8
 $ipcOriginal = $ipcContent
 
-# 備援編碼 cp1252 -> cp950 (繁體中文)
+# 備援編碼 cp1252 或 big5 -> cp950 (繁體中文)
 $ipcContent = $ipcContent.Replace('read_text(encoding="cp1252")', 'read_text(encoding="cp950")')
+$ipcContent = $ipcContent.Replace('read_text(encoding="big5")', 'read_text(encoding="cp950")')
 
 if ($ipcContent -match "def _redecode_cjk") {
     # 舊版腳本寫入的說明文字含 \u00xx，會讓 Python 語法錯誤，改為 raw 字串
